@@ -54,8 +54,13 @@ if __name__ == "__main__":
     real_scores = real_mfpca.transform(mfpca_data)
 
     # Wasserstein baseline
+    holdout_clinical_features = match_beat_length(
+        holdout_clinical_features,
+        real_clinical_features.shape[-1],
+    )
     smoothed_holdout_data = [tune_psplines(feature, degree=3) for feature in holdout_clinical_features]
-    holdout_scores = real_mfpca.transform(smoothed_holdout_data)
+    mfpca_holdout_data = as_multivariate_functional(smoothed_holdout_data)
+    holdout_scores = real_mfpca.transform(mfpca_holdout_data)
     wasserstein_baseline = wasserstein(real_scores, holdout_scores)
     mahalanobis_baseline = centroid_mahalanobis_score(real_scores, holdout_scores)
 

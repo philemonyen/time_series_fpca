@@ -1,6 +1,7 @@
 import pickle
 import json
 from pathlib import Path
+# from preprocess.ecg_clinical_preprocess import get_pqrst, get_clinical_features_from_pqrst
 from transformation.fda.mfpca import (
     as_multivariate_functional,
     match_beat_length, 
@@ -8,10 +9,6 @@ from transformation.fda.mfpca import (
     tune_n_components,
     mfpca_with_param,
 )
-# from preprocess.ecg_clinical_preprocess import (
-#     get_pqrst,  
-#     get_clinical_features_from_pqrst,
-# )
 from metrics.fidelity import *
 
 if __name__ == "__main__":
@@ -21,23 +18,24 @@ if __name__ == "__main__":
     sr = 100
 
     ### Load SSSD-ECG Synthetic Data
-    synthetic_ecg = np.load("data/synthetic_final.npy")
-    synthetic_label = np.load("data/synthetic_final_labels.npy")
+    sssddcg_synthesis = np.load("data/sssd_ecg_synthetic_2026-11-16.npz")
+    synthetic_ecg = sssddcg_synthesis["ecg_mV"]
+    synthetic_label = sssddcg_synthesis["labels"]
     norm_indices = np.where(synthetic_label[:, 0] == 1)[0]
     synthetic_norm = synthetic_ecg[norm_indices][:, 1, :].squeeze()
 
-    # synthetic_clinical_landmarks = get_pqrst(synthetic_norm, sr=100)
+    with open(f"synthesis_test/synthetic_clinical_features.pkl", "rb") as f:
+        synthetic_clinical_features = pickle.load(f)
+    with open(f"synthesis_test/synthetic_clinical_landmarks.pkl", "rb") as f:
+        synthetic_clinical_landmarks = pickle.load(f)
+
+    # synthetic_clinical_landmarks = get_pqrst(synthetic_norm, sr)
     # synthetic_clinical_features = get_clinical_features_from_pqrst(synthetic_norm, synthetic_clinical_landmarks, sr=sr)
 
     # with open(f"synthesis_test/synthetic_clinical_features.pkl", "wb") as f:
     #     pickle.dump(synthetic_clinical_features, f)
     # with open(f"synthesis_test/synthetic_clinical_landmarks.pkl", "wb") as f:
     #     pickle.dump(synthetic_clinical_landmarks, f)
-
-    with open(f"synthesis_test/synthetic_clinical_features.pkl", "rb") as f:
-        synthetic_clinical_features = pickle.load(f)
-    with open(f"synthesis_test/synthetic_clinical_landmarks.pkl", "rb") as f:
-        synthetic_clinical_landmarks = pickle.load(f)
 
     with open("data/validation/real_data.pkl", "rb") as f:
         real_data = pickle.load(f)
@@ -79,7 +77,7 @@ if __name__ == "__main__":
 
     ## FPC Score: Wasserstein Distance, Mahalanobis Distance
     fpca_wasserstein_score = wasserstein(real_scores, synthetic_scores)
-    fpca_mahalanobis_score = sample_wise_mahalanobis(real_scores, synthetic_scores)
+    fpca_mahalanobis_score = centroid_mahalanobis_score(real_scores, synthetic_scores)
     fpca_mmd = mmd(real_scores, synthetic_scores)
 
     # Diffusion Map: JS Divergence, MMD, Spectral Distance

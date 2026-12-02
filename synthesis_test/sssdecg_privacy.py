@@ -21,10 +21,11 @@ if __name__ == "__main__":
     data_path_reid = Path("data/validation/privacy/reidentification/")
 
     ### Load SSSD-ECG Synthetic Data
-    synthetic_ecg = np.load("data/synthetic_final.npy")
-    synthetic_label = np.load("data/synthetic_final_labels.npy")
+    sssdecg_synthesis = np.load("data/sssd_ecg_synthetic_2026-11-16.npz")
+    synthetic_ecg = sssdecg_synthesis["ecg_mV"]
+    synthetic_label = sssdecg_synthesis["labels"]
     norm_indices = np.where(synthetic_label[:, 0] == 1)[0]
-    synthetic_norm = synthetic_ecg[norm_indices][:, 1, :].squeeze()
+    synthetic_norm = synthetic_ecg[norm_indices][:, 1, :]
 
     ### Get Real Unaligned and Aligned Data
     with open(f"data/validation/real_data.pkl", "rb") as f:

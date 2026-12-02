@@ -438,22 +438,35 @@ if __name__ == "__main__":
     path.mkdir(parents=True, exist_ok=True)
 
     # Get Real Data
-    real_all = load_dataset(diagnostic=diagnostic, sampling_rate=sr, lead=lead)
+    # real_all = load_dataset(diagnostic=diagnostic, sampling_rate=sr, lead=lead)
+    sssdecg_synthesis = np.load("data.sssd_ecg_synthetic_2026-11-16.npz")
+    synthetic_ecg = sssdecg_synthesis["ecg_mV"]
+    synthetic_label = sssdecg_synthesis["labels"]
+    synthetic_sr = sssdecg_synthesis["sampling_rate_hz"]
+    sr_100_indices = np.where(synthetic_sr == 100)[0]
+    norm_indices = np.where(synthetic_label[:, 0] == 1)[0]
+    final_indices = [x & y for x, y in zip(sr_100_indices, norm_indices)]
+    synthetic = synthetic_ecg[final_indices]
+
 
     # Unpack all 6 variables returned from the function
-    pr, rr, qrs, qt, r_amp, qrs_area = get_clinical_features(real_all, sr)
+    pr, rr, qrs, qt, r_amp, qrs_area = get_clinical_features(synthetic, sr)
+    synthetic_clinical_features = np.vstack((pr, rr, qrs, qt, r_amp, qrs_area))
+    with open("synthesis_test/synthetic_clinical_features.pkl", "wb") as f:
+        pickle.dump(synthetic_clinical_features, f)
     
-    with open(path / f"pr_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(pr, f)
-    with open(path / f"rr_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(rr, f)
-    with open(path / f"qrs_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(qrs, f)
-    with open(path / f"qt_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(qt, f)
+    
+    # with open(path / f"pr_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(pr, f)
+    # with open(path / f"rr_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(rr, f)
+    # with open(path / f"qrs_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(qrs, f)
+    # with open(path / f"qt_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(qt, f)
         
-    # Serialize the newly added features
-    with open(path / f"r_amp_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(r_amp, f)
-    with open(path / f"qrs_area_{diagnostic}_{lead}.pkl", "wb") as f:
-        pickle.dump(qrs_area, f)
+    # # Serialize the newly added features
+    # with open(path / f"r_amp_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(r_amp, f)
+    # with open(path / f"qrs_area_{diagnostic}_{lead}.pkl", "wb") as f:
+    #     pickle.dump(qrs_area, f)

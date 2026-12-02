@@ -1,10 +1,9 @@
 # Controlled Flaw Modelling Implementation inspired by STEB https://arxiv.org/abs/2505.21160
 import numpy as np
+from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.ndimage import uniform_filter1d
 from scipy.interpolate import interp1d
-from scipy.spatial.distance import mahalanobis
-from scipy.cluster.hierarchy import linkage, fcluster
-from preprocess.ecg_clinical_preprocess import get_clinical_features_from_pqrst
+from sklearn.decomposition import PCA
 
 
 ### Morphological Flawed Scenario Engineering ###
@@ -39,97 +38,150 @@ def gaussian_noise(real_data, landmarks, clinical_landmarks=None, noise_multipli
     return synthetic_data, landmarks, clinical_landmarks
 
 ### Distributional Flawed Scenario Engineering ###
-def stratify_records(real_data, real_clinical_landmarks, n_strata=10, sr=100):
+def _cluster_waveforms(real_data, n_clusters=10, n_components=30):
+    """PCA + Ward partition of raw waveforms. Returns labels shaped ``(N,)``."""
+    X = np.asarray(real_data, dtype=np.float64)
+    if X.ndim == 3:
+        X = X.reshape(X.shape[0], -1)
+    elif X.ndim != 2:
+        raise ValueError(f"real_data must be 2D or 3D, got shape {X.shape}")
+
+    n_samples, n_features = X.shape
+    if n_samples < n_clusters:
+        raise ValueError(
+            f"Only {n_samples} records available; cannot form {n_clusters} clusters."
+        )
+
+    std = X.std(axis=0)
+    std = np.where(std > 1e-8, std, 1.0)
+    z = (X - X.mean(axis=0)) / std
+    n_comp = int(min(n_components, n_samples - 1, n_features))
+    emb = PCA(n_components=n_comp, random_state=0).fit_transform(z) if n_comp >= 1 else z
+    return fcluster(linkage(emb, method="ward"), t=n_clusters, criterion="maxclust")
+
+
+def mode_collapse_number_of_modes(
+    real_data,
+    real_landmarks,
+    real_clinical_landmarks,
+    n_drop=1,
+    n_clusters=10,
+    n_components=30,
+):
     """
-    Partitions records into clinical strata ordered from largest to smallest.
+    Mode dropping: remove entire waveform clusters from the synthetic set.
 
-    Each record is summarised by its median PR, RR, QRS, QT, R amplitude, and
-    QRS area, z-scored across records, and grouped by Ward hierarchical
-    clustering into `n_strata` clusters. Records without any measurable beat
-    are left out of every stratum.
-
-    Returns a list of (member_indices, medoid_index) tuples, largest first.
-    The medoid is the member closest to its stratum centroid.
+    Real data are partitioned into ``n_clusters`` Ward clusters (PCA embedding).
+    The ``n_drop`` largest clusters are discarded and their mass is replaced by
+    resampling from the remaining clusters, so every synthetic sample is still
+    an uncorrupted real ECG while whole manifold regions are empty.
     """
-    features = get_clinical_features_from_pqrst(real_data, real_clinical_landmarks, sr=sr)
-    valid_beats = features[1] > 0
-    summary = np.full((features.shape[1], features.shape[0]), np.nan)
-    for i in range(features.shape[1]):
-        if np.any(valid_beats[i]):
-            summary[i] = np.median(features[:, i, valid_beats[i]], axis=1)
+    real_data = np.asarray(real_data)
+    n_total = int(real_data.shape[0])
+    n_drop = int(n_drop)
+    n_clusters = int(n_clusters)
 
-    measurable = np.where(~np.isnan(summary).any(axis=1))[0]
-    if measurable.size < n_strata:
-        raise ValueError(f"Only {measurable.size} records have clinical features; cannot form {n_strata} strata.")
+    if n_drop < 1:
+        raise ValueError(f"n_drop must be >= 1, got {n_drop}")
+    if n_drop >= n_clusters:
+        raise ValueError(
+            f"n_drop={n_drop} must leave at least one cluster (n_clusters={n_clusters})."
+        )
 
-    z = summary[measurable]
-    z = (z - z.mean(axis=0)) / np.where(z.std(axis=0) > 0, z.std(axis=0), 1.0)
-    labels = fcluster(linkage(z, method="ward"), t=n_strata, criterion="maxclust")
+    labels = _cluster_waveforms(
+        real_data, n_clusters=n_clusters, n_components=n_components
+    )
+    # Stable progressive dropping: largest clusters first.
+    cluster_ids = np.unique(labels)
+    sizes = np.array([(labels == c).sum() for c in cluster_ids])
+    drop_order = cluster_ids[np.argsort(-sizes)]
+    dropped = set(drop_order[:n_drop].tolist())
+    kept_mask = np.array([lab not in dropped for lab in labels], dtype=bool)
+    kept_indices = np.where(kept_mask)[0]
+    if kept_indices.size == 0:
+        raise ValueError("All clusters were dropped; nothing left to resample from.")
 
-    strata = []
-    for label in np.unique(labels):
-        in_stratum = labels == label
-        centroid = z[in_stratum].mean(axis=0)
-        members = measurable[in_stratum]
-        medoid = members[np.argmin(np.linalg.norm(z[in_stratum] - centroid, axis=1))]
-        strata.append((members, int(medoid)))
-    strata.sort(key=lambda stratum: stratum[0].size, reverse=True)
-    return strata
+    n_missing = n_total - int(kept_indices.size)
+    if n_missing < 0:
+        # Should not happen: kept is a subset of real.
+        kept_indices = np.random.choice(kept_indices, size=n_total, replace=False)
+        n_missing = 0
 
-def mode_collapse(real_data, real_landmarks, real_clinical_landmarks, num_modes=5, spike_ratio=0.50, max_spike_size=1000, n_strata=10):
+    if n_missing > 0:
+        fill_indices = np.random.choice(kept_indices, size=n_missing, replace=True)
+        selected = np.concatenate([kept_indices, fill_indices])
+    else:
+        selected = kept_indices
+
+    shuffle_idx = np.random.permutation(selected.size)
+    selected = selected[shuffle_idx]
+    return (
+        real_data[selected],
+        real_landmarks[selected],
+        real_clinical_landmarks[selected],
+    )
+
+
+def mode_collapse_spike_ratio(
+    real_data,
+    real_landmarks,
+    real_clinical_landmarks,
+    spike_ratio=0.20,
+):
     """
-    Creates a dataset exhibiting mode collapse by forcing regional density spikes 
-    while maintaining a fixed total population size.
+    Density-spike mode collapse via duplication of a single real template.
 
-    Templates are the medoids of the `num_modes` largest clinical strata from
-    `stratify_records`, so the spikes land on the dominant subgroups of the
-    real data instead of on randomly drawn, possibly outlying records.
+    ``spike_ratio`` is the fraction of the output set copied from one randomly
+    chosen template. The remainder is a random subset of the source that
+    excludes that template.
     """
-    total_real_samples = real_data.shape[0]
-    
-    # Calculate partition sizes
-    spike_size = int(max_spike_size * spike_ratio)
-    total_spike_samples = num_modes * spike_size
-    remaining_samples = total_real_samples - total_spike_samples
+    real_data = np.asarray(real_data)
+    n_total = int(real_data.shape[0])
+    spike_ratio = float(spike_ratio)
 
-    # 1. Select the modes (medoids of the dominant strata)
-    strata = stratify_records(real_data, real_clinical_landmarks, n_strata=n_strata)
-    if num_modes > len(strata):
-        raise ValueError(f"num_modes={num_modes} exceeds the {len(strata)} available strata.")
-    mode_indices = np.array([medoid for _, medoid in strata[:num_modes]])
-    templates = real_data[mode_indices]
-    templates_landmarks = real_landmarks[mode_indices]
-    templates_clinical_landmarks = real_clinical_landmarks[mode_indices]
-    
-    # 2. Duplicate them to create the regional spikes
-    collapsed_data = np.repeat(templates, spike_size, axis=0)
-    collapsed_landmarks = np.repeat(templates_landmarks, spike_size, axis=0)
-    collapsed_clinical_landmarks = np.repeat(templates_clinical_landmarks, spike_size, axis=0)
-    
-    # Add microscopic noise to the collapsed samples so they aren't perfectly identical
-    micro_noise = np.random.normal(0, np.std(real_data, axis=0) * 0.005, size=collapsed_data.shape)
-    collapsed_data += micro_noise
-    
-    # 3. Fill the rest of the population with a random subset of the remaining real data
-    available_indices = np.setdiff1d(np.arange(total_real_samples), mode_indices)
-    rest_indices = np.random.choice(available_indices, size=remaining_samples, replace=False)
-    
-    rest_data = real_data[rest_indices]
-    rest_landmarks = real_landmarks[rest_indices]
-    rest_clinical_landmarks = real_clinical_landmarks[rest_indices]
-    
-    # 4. Combine the collapsed data and the remaining diverse data
-    synthetic_data = np.vstack((collapsed_data, rest_data))
-    synthetic_landmarks = np.vstack((collapsed_landmarks, rest_landmarks))
-    synthetic_clinical_landmarks = np.vstack((collapsed_clinical_landmarks, rest_clinical_landmarks))
-    
-    # 5. Shuffle the dataset to randomly distribute the spikes throughout the arrays
-    shuffle_idx = np.random.permutation(total_real_samples)
-    synthetic_data = synthetic_data[shuffle_idx]
-    synthetic_landmarks = synthetic_landmarks[shuffle_idx]
-    synthetic_clinical_landmarks = synthetic_clinical_landmarks[shuffle_idx]
+    if not (0.0 < spike_ratio <= 1.0):
+        raise ValueError(f"spike_ratio must be in (0, 1], got {spike_ratio}")
 
-    return synthetic_data, synthetic_landmarks, synthetic_clinical_landmarks
+    spike_size = int(round(spike_ratio * n_total))
+    if spike_size < 1:
+        raise ValueError(
+            f"spike_ratio={spike_ratio} yields empty spikes on n_total={n_total}."
+        )
+    if spike_size > n_total:
+        raise ValueError(f"Collapsed mass {spike_size} exceeds n_total={n_total}.")
+    remaining_samples = n_total - spike_size
+
+    mode_index = int(np.random.choice(n_total, size=1, replace=False)[0])
+    template = real_data[mode_index]
+    template_landmarks = real_landmarks[mode_index]
+    template_clinical_landmarks = real_clinical_landmarks[mode_index]
+
+    collapsed_data = np.repeat(template[None, ...], spike_size, axis=0)
+    collapsed_landmarks = np.repeat(template_landmarks[None, ...], spike_size, axis=0)
+    collapsed_clinical_landmarks = np.repeat(
+        template_clinical_landmarks[None, ...], spike_size, axis=0
+    )
+
+    available = np.setdiff1d(np.arange(n_total), np.array([mode_index]))
+    if available.size < remaining_samples:
+        raise ValueError(
+            f"Not enough non-template records to fill remaining_samples={remaining_samples} "
+            f"(available={available.size}, n_total={n_total})."
+        )
+    rest_indices = np.random.choice(available, size=remaining_samples, replace=False)
+
+    synthetic_data = np.vstack((collapsed_data, real_data[rest_indices]))
+    synthetic_landmarks = np.vstack((collapsed_landmarks, real_landmarks[rest_indices]))
+    synthetic_clinical_landmarks = np.vstack(
+        (collapsed_clinical_landmarks, real_clinical_landmarks[rest_indices])
+    )
+
+    shuffle_idx = np.random.permutation(n_total)
+    return (
+        synthetic_data[shuffle_idx],
+        synthetic_landmarks[shuffle_idx],
+        synthetic_clinical_landmarks[shuffle_idx],
+    )
 
 def baseline_drift(data, landmarks, clinical_landmarks, duration_sec=10.0, drift_freq=0.2, amplitude_fraction=0.5):
     """

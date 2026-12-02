@@ -32,10 +32,11 @@ if __name__ == "__main__":
     data_path_reid = Path("data/validation/privacy/reidentification/")
 
     ### Load SSSD-ECG Synthetic Data
-    synthetic_ecg = np.load("data/synthetic_final.npy")
-    synthetic_label = np.load("data/synthetic_final_labels.npy")
+    sssdecg_synthesis = np.load("data/sssd_ecg_synthetic_2026-11-16.npz")
+    synthetic_ecg = sssdecg_synthesis["ecg_mV"]
+    synthetic_label = sssdecg_synthesis["labels"]
     norm_indices = np.where(synthetic_label[:, 0] == 1)[0]
-    synthetic_norm = synthetic_ecg[norm_indices][:, 1, :].squeeze()
+    synthetic_norm = synthetic_ecg[norm_indices][:, 1, :]
     synthetic_norm = synthetic_norm[np.random.choice(synthetic_norm.shape[0], size=3000, replace=False)]
 
     with open(f"data/validation/real_segments.pkl", "rb") as f:
@@ -68,7 +69,7 @@ if __name__ == "__main__":
 
     # Metrics
     fpca_wasserstein_score = wasserstein(real_scores, synthetic_scores)
-    fpca_mahalanobis_score = sample_wise_mahalanobis(real_scores, synthetic_scores)
+    fpca_mahalanobis_score = centroid_mahalanobis_score(real_scores, synthetic_scores)
     dmap_js_divergence = grid_js_divergence(real_dmap_embedding, synthetic_dmap)
     umap_js_divergence = grid_js_divergence(real_umap_embedding, synthetic_umap)
 

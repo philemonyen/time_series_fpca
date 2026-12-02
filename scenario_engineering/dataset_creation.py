@@ -64,7 +64,7 @@ def get_flaw_scales(scenario):
     elif scenario == "time_distortion":
         # Power-law warp gamma(t)=t^alpha on a 10 s strip. Displacement at
         # mid-record is ~110 ms (0.97/1.03) to ~200 ms (0.94/1.06); 1.00 is identity.
-        return [1.00, 1.03, 1.06, 1.09, 1.12]
+        return [1.03, 1.06, 1.09, 1.12, 1.15]
         
     elif scenario == "phase_jitter":
         # Standard deviation of the random shift per beat as a fraction of local RR.
@@ -77,11 +77,12 @@ def get_flaw_scales(scenario):
         return [0.20, 0.40, 0.60, 0.80, 1.00]
         
     elif scenario == "mode_collapse_vary_modes":
-        # Number of stereotyped 10 s templates the generator collapses onto.
+        # Number of Ward waveform clusters to drop (of K=10). Missing mass is
+        # resampled from the remaining clusters (mode dropping, not spikes).
         return [1, 2, 3, 4, 5]
         
     elif scenario == "mode_collapse_vary_spike_ratio":
-        # Fraction of the synthetic set copied from a single template.
+        # Fraction of the synthetic set duplicated from a single real template.
         return [0.2, 0.3, 0.4, 0.5, 0.6]
         
     elif scenario == "segment_leaking":
@@ -150,28 +151,32 @@ def spurious_transient_creation(data, landmarks, clinical_landmarks):
     return morphological_eval, temporal_eval, clinical_eval
 
 # Distributional Flawed Dataset Creation 
-def mode_collapse_vary_modes_creation(data, landmarks, clinical_landmarks):
+def mode_collapse_vary_modes_creation(data, landmarks, clinical_landmarks, max_beats):
     morphological_eval = {}
     temporal_eval = {}
     clinical_eval = {}
-    for num_modes in get_flaw_scales("mode_collapse_vary_modes"):
-        flaw_data, flaw_landmarks, flaw_clinical_landmarks = mode_collapse(data, landmarks, clinical_landmarks, num_modes=num_modes)
+    for n_drop in get_flaw_scales("mode_collapse_vary_modes"):
+        flaw_data, flaw_landmarks, flaw_clinical_landmarks = mode_collapse_number_of_modes(
+            data, landmarks, clinical_landmarks, n_drop=n_drop
+        )
         flaw_clinical_features = get_clinical_features_from_pqrst(flaw_data, flaw_clinical_landmarks, sr=sr)
-        align_fd = align_ecg(flaw_data, flaw_landmarks)
+        align_fd = align_ecg(flaw_data, flaw_landmarks, max_beats=max_beats)
         flaw_segments, segment_landmarks = extract_ecg_sliding_windows(flaw_data, flaw_landmarks)
-        morphological_eval[num_modes] = flaw_data, align_fd
-        temporal_eval[num_modes] = flaw_data, flaw_segments, segment_landmarks
-        clinical_eval[num_modes] = flaw_data, flaw_clinical_features
+        morphological_eval[n_drop] = flaw_data, align_fd
+        temporal_eval[n_drop] = flaw_data, flaw_segments, segment_landmarks
+        clinical_eval[n_drop] = flaw_data, flaw_clinical_features
     return morphological_eval, temporal_eval, clinical_eval
 
-def mode_collapse_vary_spike_ratio_creation(data, landmarks, clinical_landmarks):
+def mode_collapse_vary_spike_ratio_creation(data, landmarks, clinical_landmarks, max_beats):
     morphological_eval = {}
     temporal_eval = {}
     clinical_eval = {}
     for spike_ratio in get_flaw_scales("mode_collapse_vary_spike_ratio"):
-        flaw_data, flaw_landmarks, flaw_clinical_landmarks = mode_collapse(data, landmarks, clinical_landmarks, num_modes=1, spike_ratio=spike_ratio)
+        flaw_data, flaw_landmarks, flaw_clinical_landmarks = mode_collapse_spike_ratio(
+            data, landmarks, clinical_landmarks, spike_ratio=spike_ratio
+        )
         flaw_clinical_features = get_clinical_features_from_pqrst(flaw_data, flaw_clinical_landmarks, sr=sr)
-        align_fd = align_ecg(flaw_data, flaw_landmarks)
+        align_fd = align_ecg(flaw_data, flaw_landmarks, max_beats=max_beats)
         flaw_segments, segment_landmarks = extract_ecg_sliding_windows(flaw_data, flaw_landmarks)
         morphological_eval[spike_ratio] = flaw_data, align_fd
         temporal_eval[spike_ratio] = flaw_data, flaw_segments, segment_landmarks
@@ -251,7 +256,6 @@ if __name__ == "__main__":
 
     diagnostic = "NORM"
     lead = 1
-    n_beats = 10
     sr = get_sr()
     
     real_all = load_dataset(diagnostic=diagnostic, sampling_rate=sr, lead=lead)
@@ -272,6 +276,7 @@ if __name__ == "__main__":
     with open(save_path / "real_data.pkl", "wb") as f:
         pickle.dump(real_data, f)
     real_fd = align_ecg(real_data, real_landmarks)
+    max_beats = real_fd.grid_points[0].shape[0] // 100
     with open(save_path / "real_fd.pkl", "wb") as f:
         pickle.dump(real_fd, f)
     with open(clinical_path / "real_clinical_landmarks.pkl", "wb") as f:
@@ -327,14 +332,14 @@ if __name__ == "__main__":
         pickle.dump(spurious_transient_clinical_dataset, f)
 
     # Distributional Flawed Dataset Creation
-    mode_collapse_vary_modes_morphology_dataset, mode_collapse_vary_modes_temporal_dataset, mode_collapse_vary_modes_clinical_dataset = mode_collapse_vary_modes_creation(real_data, real_landmarks, real_clinical_landmarks)
+    mode_collapse_vary_modes_morphology_dataset, mode_collapse_vary_modes_temporal_dataset, mode_collapse_vary_modes_clinical_dataset = mode_collapse_vary_modes_creation(real_data, real_landmarks, real_clinical_landmarks, max_beats)
     with open(morphology_path / "mode_collapse_vary_modes_dataset.pkl", "wb") as f:
         pickle.dump(mode_collapse_vary_modes_morphology_dataset, f)
     with open(temporal_path / "mode_collapse_vary_modes_dataset.pkl", "wb") as f:
         pickle.dump(mode_collapse_vary_modes_temporal_dataset, f)
     with open(clinical_path / "mode_collapse_vary_modes_clinical_dataset.pkl", "wb") as f:
         pickle.dump(mode_collapse_vary_modes_clinical_dataset, f)
-    mode_collapse_vary_spike_ratio_morphology_dataset, mode_collapse_vary_spike_ratio_temporal_dataset, mode_collapse_vary_spike_ratio_clinical_dataset = mode_collapse_vary_spike_ratio_creation(real_data, real_landmarks, real_clinical_landmarks)
+    mode_collapse_vary_spike_ratio_morphology_dataset, mode_collapse_vary_spike_ratio_temporal_dataset, mode_collapse_vary_spike_ratio_clinical_dataset = mode_collapse_vary_spike_ratio_creation(real_data, real_landmarks, real_clinical_landmarks, max_beats)
     with open(morphology_path / "mode_collapse_vary_spike_ratio_dataset.pkl", "wb") as f:
         pickle.dump(mode_collapse_vary_spike_ratio_morphology_dataset, f)
     with open(temporal_path / "mode_collapse_vary_spike_ratio_dataset.pkl", "wb") as f:

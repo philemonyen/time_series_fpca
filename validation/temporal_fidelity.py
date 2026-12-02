@@ -37,7 +37,7 @@ if __name__ == "__main__":
     smoothed_real, _, _, _ = basis_smoothing_with_lambda(real_warping_, lambda_, n_basis, domain_range)
     n_components = fpca_hyperparameter_tuning(smoothed_real)
     real_mean, real_components, real_scores, real_var_ratio, real_fpca_ = fpca_with_param(smoothed_real, n_components)
-    real_score_subset = real_scores[np.random.choice(real_scores.shape[0], size=1000, replace=False)]
+    real_score_subset = real_scores[np.random.choice(real_scores.shape[0], size=300, replace=False)]
     real_dmap = DenseDiffusionMap(n_evecs=30, k=20, metric='cosine').fit(real_score_subset)
     real_umap = tune_umap(real_score_subset)
 
